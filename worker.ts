@@ -487,11 +487,40 @@ function salvageResults(text: string, ids: string[]): SectionResult[] {
   return out;
 }
 
+// A model sometimes types a bare " inside a string value (it mirrors “quoted” boilerplate).
+// Escape a " only when what follows it cannot legally follow a closing quote.
+function repairStrayQuotes(text: string): string {
+  let out = "", inStr = false;
+  const startsValue = (j: number) => {
+    while (j < text.length && /\s/.test(text[j])) j++;
+    return j >= text.length || /["{\[\-0-9tfn]/.test(text[j]);
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (!inStr) { if (c === '"') inStr = true; out += c; continue; }
+    if (c === "\\") { out += c + (text[i + 1] ?? ""); i++; continue; }
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      const n = text[j];
+      const closes = n === undefined || n === "}" || n === "]" || n === ":" || (n === "," && startsValue(j + 1));
+      if (closes) { inStr = false; out += c; } else out += '\\"';
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
 function parseResults(payload: any): SectionResult[] {
   const content = payload?.choices?.[0]?.message?.content ?? "";
   const text = String(content).replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
   // take the first complete object and ignore anything the model appended after it
-  const parsed = extractFirstJson(text);
+    let parsed = extractFirstJson(text);
+  if (parsed === null) {
+    parsed = extractFirstJson(repairStrayQuotes(text));
+    if (parsed !== null) console.warn("[json-repair] fixed stray quotes in a model reply");
+  }
   if (parsed === null) JSON.parse(text); // genuinely truncated -> throw so the caller salvages
   if (Array.isArray(parsed)) return parsed;
   if (Array.isArray(parsed?.results)) return parsed.results;
@@ -689,7 +718,7 @@ async function writeOne(job: any, sections: Normalized, noLocationReason = "no_l
     dedup_hash: job.dedup_hash,
     company: job.company || "Unknown",
     role: decodeEntities(job.title),
-    location: shownLocation,
+    location: shownLocation,ID
     job_type: workplace,
     workplace_type: workplace,
     eligible_countries: job.eligible_countries ?? null,
@@ -1276,7 +1305,7 @@ async function lane(keyIdx: number, laneNo: number, apiKey: string) {
         const pos = Number(/position (\d+)/.exec(msg)?.[1] ?? -1);
         const text = replyText(payload);
         console.error(`[${tag}] bad json: ${msg.slice(0, 160)} | near: ${pos >= 0 ? JSON.stringify(text.slice(Math.max(0, pos - 90), pos + 60)) : "?"}`);
-        results = salvageResults(text, ids);
+                results = salvageResults(repairStrayQuotes(text), ids);
         console.warn(`[${tag}] salvaged ${results.length}/${ids.length} jobs from a broken reply`);
         if (!results.length) {
           await release(ids); // nothing usable: plain retry, no strike against the jobs
