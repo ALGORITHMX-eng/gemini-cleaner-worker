@@ -718,7 +718,7 @@ async function writeOne(job: any, sections: Normalized, noLocationReason = "no_l
     dedup_hash: job.dedup_hash,
     company: job.company || "Unknown",
     role: decodeEntities(job.title),
-    location: shownLocation,ID
+    location: shownLocation,
     job_type: workplace,
     workplace_type: workplace,
     eligible_countries: job.eligible_countries ?? null,
