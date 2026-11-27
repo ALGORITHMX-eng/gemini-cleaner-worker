@@ -1428,6 +1428,23 @@ const freshDb = FRESHNESS_DB_URL
 if (freshDb) freshDb.on("error", (e: Error) => console.error(`[fresh] db ${e.message}`));
 else console.warn("[fresh] FRESHNESS_DB_URL is not set: freshness rows will NOT be written");
 
+async function freshQuery(text: string, params: unknown[]) {
+  const c = new pg.Client({
+    connectionString: stripSslMode(FRESHNESS_DB_URL),
+    ssl: FRESHNESS_DB_CA ? { ca: FRESHNESS_DB_CA, rejectUnauthorized: true } : { rejectUnauthorized: true },
+    connectionTimeoutMillis: 20_000,
+    query_timeout: 60_000,
+    keepAlive: true,
+  });
+  c.on("error", () => {});
+  try {
+    await c.connect();
+    return await c.query(text, params);
+  } finally {
+    try { await c.end(); } catch { /* ignore */ }
+  }
+}
+
 type FreshRow = {
   job_id: string;
   job_url: string;
@@ -1447,14 +1464,20 @@ function queueFresh(row: FreshRow): void {
   if (freshQueue.size >= 100) void flushFresh(); // a restart loses the queue, so don't let it grow
 }
 
+let flushing = false;
 async function flushFresh(): Promise<void> {
+  if (!freshDb || freshQueue.size === 0 || flushing) return;
+  flushing = true;
+  try { await flushFreshOnce(); } finally { flushing = false; }
+}
+async function flushFreshOnce(): Promise<void> {
   if (!freshDb || freshQueue.size === 0) return;
   const batch = [...freshQueue.values()].slice(0, 200);
   const values = batch.map((_, i) => `($${i * 5 + 1},$${i * 5 + 2},$${i * 5 + 3},$${i * 5 + 4},$${i * 5 + 5})`).join(",");
   const params = batch.flatMap((r) => [r.job_id, r.job_url, r.dedup_hash, r.source, r.expires_at]);
   try {
     // is_active is deliberately absent from the update: a job already marked dead stays dead.
-    await freshDb.query(
+        await freshQuery(
       `insert into ${FRESHNESS_TABLE} (job_id, job_url, dedup_hash, source, expires_at) values ${values}
        on conflict (job_id) do update set
          job_url = excluded.job_url, dedup_hash = excluded.dedup_hash,
