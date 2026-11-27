@@ -1420,7 +1420,9 @@ const freshDb = FRESHNESS_DB_URL
     ssl: FRESHNESS_DB_CA ? { ca: FRESHNESS_DB_CA, rejectUnauthorized: true } : { rejectUnauthorized: true },
     max: 2,
     idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 10_000,
+        connectionTimeoutMillis: 30_000,
+    keepAlive: true,
+    query_timeout: 60_000,
   })
   : null;
 if (freshDb) freshDb.on("error", (e: Error) => console.error(`[fresh] db ${e.message}`));
@@ -1462,7 +1464,7 @@ async function flushFresh(): Promise<void> {
     for (const r of batch) freshQueue.delete(r.job_id);
     state.fresh_written += batch.length;
   } catch (e) {
-    console.error(`[fresh] ${batch.length} row(s) not written, kept for the next flush: ${String(e).slice(0, 200)}`);
+    console.error(`[fresh] ${batch.length} row(s) not written, kept for the next flush: ${String(e).slice(0, 200)} | pool total=${freshDb.totalCount} idle=${freshDb.idleCount} waiting=${freshDb.waitingCount}`);
   }
 }
 
