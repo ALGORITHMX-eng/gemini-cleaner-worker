@@ -672,7 +672,13 @@ async function writeOne(job: any, sections: Normalized, noLocationReason = "no_l
       : modelGlobal && !isGlobal
         ? (scope.kind === "remote_unknown" ? "Remote" : location)
         : location;
-  const postedAt = sections.posted_at ?? scrapedPostedIso(job.posted_at);
+  // A scraper timestamp that carries a real time (not exactly UTC midnight) is the most
+  // precise value we have, so it wins. The model/regex answer is day-level and only fills
+  // in when the scraper has nothing precise.
+  const scrapedIso = scrapedPostedIso(job.posted_at);
+  const scrapedMs = scrapedIso ? Date.parse(scrapedIso) : NaN;
+  const scrapedHasTime = Number.isFinite(scrapedMs) && scrapedMs % DAY_MS !== 0 && scrapedMs <= Date.now() + DAY_MS;
+  const postedAt = scrapedHasTime ? scrapedIso : (sections.posted_at ?? scrapedIso);
 
   // No location = the job is not shown to anyone, so it is not kept. The row
   // stays in jobs_pending as status=failed, under one of two markers:
@@ -1176,7 +1182,8 @@ function readPostedDate(content: string): number | null {
     const n = Number(rel[1]);
     const unit = rel[2].toLowerCase();
     const ms = unit === "day" ? n * DAY_MS : unit === "week" ? n * 7 * DAY_MS : n * 30 * DAY_MS;
-    return Date.now() - ms;
+    // relative phrases are day-level: floor to UTC midnight so we never invent an hour
+    return Math.floor((Date.now() - ms) / DAY_MS) * DAY_MS;
   }
   return null;
 }
