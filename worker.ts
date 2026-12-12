@@ -1444,11 +1444,17 @@ async function freshQuery(text: string, params: unknown[]) {
     keepAlive: true,
   });
   c.on("error", () => {});
+  const withTimeout = <T>(p: Promise<T>, ms: number, what: string) =>
+    Promise.race([
+      p,
+      new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`${what} timed out after ${ms}ms`)), ms)),
+    ]);
   try {
-    await c.connect();
-    return await c.query(text, params);
+    await withTimeout(c.connect(), 25_000, "aiven connect");
+    return await withTimeout(c.query(text, params), 65_000, "aiven query");
   } finally {
-    try { await c.end(); } catch { /* ignore */ }
+    try { await withTimeout(c.end(), 3_000, "aiven end"); } catch { /* ignore */ }
+    try { (c as any).connection?.stream?.destroy(); } catch { /* ignore */ }
   }
 }
 
@@ -1472,10 +1478,28 @@ function queueFresh(row: FreshRow): void {
 }
 
 let flushing = false;
+let flushStartedAt = 0;
+const FLUSH_HARD_MS = 90_000;
 async function flushFresh(): Promise<void> {
-  if (!freshDb || freshQueue.size === 0 || flushing) return;
+  if (!freshDb || freshQueue.size === 0) return;
+  if (flushing) {
+    const age = Date.now() - flushStartedAt;
+    if (age < FLUSH_HARD_MS) return;
+    console.error(`[fresh] previous flush stuck for ${Math.round(age / 1000)}s, abandoning it and starting a new one`);
+  }
   flushing = true;
-  try { await flushFreshOnce(); } finally { flushing = false; }
+  flushStartedAt = Date.now();
+  const mine = flushStartedAt;
+  try {
+    await Promise.race([
+      flushFreshOnce(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("flush hard timeout")), FLUSH_HARD_MS)),
+    ]);
+  } catch (e) {
+    console.error(`[fresh] flush aborted: ${String(e).slice(0, 200)}`);
+  } finally {
+    if (flushStartedAt === mine) flushing = false;
+  }
 }
 async function flushFreshOnce(): Promise<void> {
   if (!freshDb || freshQueue.size === 0) return;
@@ -1493,6 +1517,7 @@ async function flushFreshOnce(): Promise<void> {
     );
     for (const r of batch) freshQueue.delete(r.job_id);
     state.fresh_written += batch.length;
+    console.log(`[fresh] wrote ${batch.length} to aiven, ${freshQueue.size} still queued`);
   } catch (e) {
     console.error(`[fresh] ${batch.length} row(s) not written, kept for the next flush: ${String(e).slice(0, 200)} | pool total=${freshDb.totalCount} idle=${freshDb.idleCount} waiting=${freshDb.waitingCount}`);
   }
